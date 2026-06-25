@@ -1,855 +1,545 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>ED Teaching Attendance Tracker</title>
-  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: 'Inter', system-ui, sans-serif; background: #f8fafc; }
-    button { font-family: inherit; }
-    select, input { font-family: inherit; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    .spinner { animation: spin 0.8s linear infinite; }
-    @media print {
-      nav, .no-print { display: none !important; }
-      .print-only { display: block !important; }
-    }
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;min-height:100vh}
+    button,select,input{font-family:inherit}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    .spin{animation:spin .8s linear infinite}
   </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "react": "https://esm.sh/react@18.2.0",
+      "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+      "htm/react": "https://esm.sh/htm@3.1.1/react"
+    }
+  }
+  </script>
 </head>
 <body>
-  <div id="root"></div>
-  <script type="text/babel">
-    const { useState, useEffect, useCallback } = React;
+<div id="root"></div>
+<script type="module">
+import { useState, useEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import { html } from 'htm/react';
 
-    // ─── Constants ──────────────────────────────────────────────────────────────
-    const TERMS = [
-      { id: "T1", label: "Term 1", months: "Feb–Apr", startMonth: 1, endMonth: 3 },
-      { id: "T2", label: "Term 2", months: "May–Jul", startMonth: 4, endMonth: 6 },
-      { id: "T3", label: "Term 3", months: "Aug–Oct", startMonth: 7, endMonth: 9 },
-      { id: "T4", label: "Term 4", months: "Nov–Jan", startMonth: 10, endMonth: 0 },
-    ];
-    const SESSIONS_PER_YEAR = 50;
-    const FTE_OPTIONS = [1.0, 0.75, 0.5];
-    const ADMIN_PIN = "2086";
-    const THRESHOLD = 0.7;
-    const TEACHING_DAY_OF_WEEK = 4; // Thursday
-    const TEACHING_TIME = "12:00–16:00";
-    const TRIAL_TERM = "T2";
-    const PAST_TERMS = ["T1"];
-    const LIVE_TERMS = ["T1", "T3", "T4"];
+// ── Constants ────────────────────────────────────────────────────────────────
+const TERMS = [
+  { id:"T1", label:"Term 1", months:"Feb–Apr" },
+  { id:"T2", label:"Term 2", months:"May–Jul" },
+  { id:"T3", label:"Term 3", months:"Aug–Oct" },
+  { id:"T4", label:"Term 4", months:"Nov–Jan" },
+];
+const SESSIONS_PER_YEAR = 50;
+const FTE_OPTIONS = [1.0, 0.75, 0.5];
+const ADMIN_PIN = "2086";
+const THRESHOLD = 0.7;
+const TEACHING_DOW = 4; // Thursday
+const TEACHING_TIME = "12:00–16:00";
+const TRIAL_TERM = "T2";
+const PAST_TERMS = ["T1"];
+const LIVE_TERMS = ["T1","T3","T4"];
 
-    const requiredHoursPerYear = (fte) => SESSIONS_PER_YEAR * 4 * fte * THRESHOLD;
-    const termSessionCount = (termId) => (termId === "T1" || termId === "T4" ? 12 : 13);
-    function requiredHoursForTerm(fte, termId) {
-      return termSessionCount(termId) * 4 * fte * THRESHOLD;
-    }
+const reqPerYear = fte => SESSIONS_PER_YEAR * 4 * fte * THRESHOLD;
+const sessPerTerm = id => (id==="T1"||id==="T4") ? 12 : 13;
+const reqForTerm = (fte, id) => sessPerTerm(id) * 4 * fte * THRESHOLD;
 
-    // ─── Date resolver ───────────────────────────────────────────────────────────
-    function resolveSessionFromDate(date) {
-      const month = date.getMonth();
-      const dow = date.getDay();
-      let termId = null;
-      if (month >= 1 && month <= 3) termId = "T1";
-      else if (month >= 4 && month <= 6) termId = "T2";
-      else if (month >= 7 && month <= 9) termId = "T3";
-      else if (month >= 10 || month === 0) termId = "T4";
+function resolveSession(date) {
+  const m = date.getMonth();
+  let termId = m>=1&&m<=3?"T1":m>=4&&m<=6?"T2":m>=7&&m<=9?"T3":m>=10||m===0?"T4":null;
+  let nearest = null, minDiff = Infinity;
+  for (let o=-3;o<=3;o++) {
+    const c = new Date(date); c.setDate(date.getDate()+o);
+    if (c.getDay()===TEACHING_DOW && Math.abs(o)<minDiff) { minDiff=Math.abs(o); nearest=c; }
+  }
+  if (!nearest||!termId) return {termId:null,sessionKey:null,nearestLabel:null,minDiff:0};
+  const iso = nearest.toISOString().split("T")[0];
+  return {
+    termId, sessionKey:`${termId}-${iso}`, minDiff,
+    nearestLabel: nearest.toLocaleDateString("en-AU",{weekday:"long",day:"numeric",month:"long",year:"numeric"})
+  };
+}
 
-      let nearestTeachingDate = null;
-      let minDiff = Infinity;
-      for (let offset = -3; offset <= 3; offset++) {
-        const candidate = new Date(date);
-        candidate.setDate(date.getDate() + offset);
-        if (candidate.getDay() === TEACHING_DAY_OF_WEEK) {
-          const diff = Math.abs(offset);
-          if (diff < minDiff) { minDiff = diff; nearestTeachingDate = candidate; }
-        }
-      }
-      if (!nearestTeachingDate || !termId) {
-        return { termId: null, sessionKey: null, isTeachingDay: false, nearestLabel: null };
-      }
-      const iso = nearestTeachingDate.toISOString().split("T")[0];
-      const sessionKey = `${termId}-${iso}`;
-      const nearestLabel = nearestTeachingDate.toLocaleDateString("en-AU", {
-        weekday: "long", day: "numeric", month: "long", year: "numeric",
-      });
-      return { termId, sessionKey, isTeachingDay: dow === TEACHING_DAY_OF_WEEK, nearestLabel, minDiff };
-    }
+const termOf = key => key?.split("-")[0] || null;
 
-    function termFromSessionKey(key) { return key?.split("-")[0] || null; }
+const STATUS = {
+  green:  {bg:"#d1fae5",bd:"#6ee7b7",tx:"#065f46",lb:"On track"},
+  amber:  {bg:"#fef3c7",bd:"#fcd34d",tx:"#92400e",lb:"Near target"},
+  red:    {bg:"#fee2e2",bd:"#fca5a5",tx:"#991b1b",lb:"Below target"},
+  exempt: {bg:"#f1f5f9",bd:"#cbd5e1",tx:"#64748b",lb:"Not rostered"},
+};
+function status(attended, required) {
+  if (!required) return "exempt";
+  const r = attended/required;
+  return r>=1.05?"green":r>=0.9?"amber":"red";
+}
 
-    // ─── Traffic light ───────────────────────────────────────────────────────────
-    function getStatus(attended, required) {
-      if (required === 0) return "exempt";
-      const ratio = attended / required;
-      if (ratio >= 1.05) return "green";
-      if (ratio >= 0.9) return "amber";
-      return "red";
-    }
-    const STATUS_STYLE = {
-      green:  { bg: "#d1fae5", border: "#6ee7b7", text: "#065f46", label: "On track" },
-      amber:  { bg: "#fef3c7", border: "#fcd34d", text: "#92400e", label: "Near target" },
-      red:    { bg: "#fee2e2", border: "#fca5a5", text: "#991b1b", label: "Below target" },
-      exempt: { bg: "#f1f5f9", border: "#cbd5e1", text: "#64748b", label: "Not rostered" },
-    };
+const TRAINEES = [
+  {id:"t01",name:"Nadine S",              fte:0.5,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t02",name:"Kim Ng",                fte:0.5,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t03",name:"Caitlin Davison",       fte:0.75, activeTerms:["T1","T2","T3","T4"]},
+  {id:"t04",name:"Laura B",               fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t05",name:"Jason Teoh",            fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t06",name:"Evie Lant",             fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t07",name:"James Robson",          fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t08",name:"Alana Sokolowsky",      fte:0.75, activeTerms:["T1","T2","T3","T4"]},
+  {id:"t09",name:"Philipp Antonas",       fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t10",name:"Katya Deolive/Pretorus",fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t11",name:"Deb Mun",              fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t12",name:"Andrew Scognamiglio",  fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t13",name:"Crystal Ang",          fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t14",name:"Demelza Emmerton",     fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t15",name:"Peadar Murray",        fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t16",name:"Gearoid Murphy",       fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+  {id:"t17",name:"Greg Morris",          fte:1.0,  activeTerms:["T1","T2","T3","T4"]},
+];
 
-    // ─── Seed data ───────────────────────────────────────────────────────────────
-    const SEED_TRAINEES = [
-      { id: "t01", name: "Nadine S",               fte: 0.5,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t02", name: "Kim Ng",                 fte: 0.5,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t03", name: "Caitlin Davison",        fte: 0.75, activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t04", name: "Laura B",                fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t05", name: "Jason Teoh",             fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t06", name: "Evie Lant",              fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t07", name: "James Robson",           fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t08", name: "Alana Sokolowsky",       fte: 0.75, activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t09", name: "Philipp Antonas",        fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t10", name: "Katya Deolive/Pretorus", fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t11", name: "Deb Mun",               fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t12", name: "Andrew Scognamiglio",   fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t13", name: "Crystal Ang",           fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t14", name: "Demelza Emmerton",      fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t15", name: "Peadar Murray",         fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t16", name: "Gearoid Murphy",        fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-      { id: "t17", name: "Greg Morris",           fte: 1.0,  activeTerms: ["T1","T2","T3","T4"] },
-    ];
+const load = (k,fb) => { try { const v=localStorage.getItem(k); return v?JSON.parse(v):fb; } catch{return fb;} };
+const save = (k,v) => { try { localStorage.setItem(k,JSON.stringify(v)); } catch{} };
 
-    // ─── Storage (localStorage for GitHub Pages) ─────────────────────────────────
-    function loadData(key, fallback) {
-      try {
-        const v = localStorage.getItem(key);
-        return v ? JSON.parse(v) : fallback;
-      } catch { return fallback; }
-    }
-    function saveData(key, value) {
-      try { localStorage.setItem(key, JSON.stringify(value)); }
-      catch (e) { console.error("Storage error", e); }
-    }
+// ── Styles ───────────────────────────────────────────────────────────────────
+const hdr = {background:"#1e293b",color:"white",padding:"16px 24px",display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:12};
+const nb = (active) => ({padding:"6px 14px",borderRadius:6,border:"none",cursor:"pointer",fontSize:13,fontWeight:500,background:active?"#3b82f6":"transparent",color:active?"white":"#94a3b8"});
+const tt = (active,past) => ({display:"flex",flexDirection:"column",alignItems:"center",padding:"8px 16px",borderRadius:8,border:"1.5px solid #e2e8f0",background:active?"#1e293b":past?"#f1f5f9":"white",cursor:"pointer",fontSize:13,fontWeight:600,color:active?"white":past?"#94a3b8":"#475569",opacity:past&&!active?0.5:1});
+const btn = (c="#3b82f6") => ({padding:"9px 20px",borderRadius:7,border:"none",background:c,color:"white",fontWeight:600,fontSize:14,cursor:"pointer"});
+const inp = {width:"100%",padding:"9px 12px",borderRadius:7,border:"1.5px solid #e2e8f0",fontSize:14,color:"#0f172a",outline:"none",background:"white"};
+const sel = {...inp,background:"white"};
+const card = {background:"white",borderRadius:12,padding:24,border:"1px solid #e2e8f0",marginBottom:20};
+const th = (left) => ({padding:"10px 14px",background:"#f1f5f9",color:"#475569",fontWeight:600,fontSize:12,textTransform:"uppercase",letterSpacing:"0.05em",textAlign:left?"left":"center",borderBottom:"1px solid #e2e8f0"});
+const td = {padding:"10px 14px",textAlign:"center",borderBottom:"1px solid #f1f5f9",color:"#1e293b"};
 
-    // ─── QR Code ─────────────────────────────────────────────────────────────────
-    function QRCode({ url, size = 220 }) {
-      return (
-        <img
-          src={`https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(url)}`}
-          alt="Sign-in QR Code"
-          width={size} height={size}
-          style={{ borderRadius: 10, border: "3px solid #e2e8f0", display: "block" }}
-        />
-      );
-    }
+// ── App ──────────────────────────────────────────────────────────────────────
+function App() {
+  const [view, setView] = useState("dashboard");
+  const [unlocked, setUnlocked] = useState(false);
+  const [pendingView, setPendingView] = useState("admin");
+  const [showPin, setShowPin] = useState(false);
+  const [pin, setPin] = useState("");
+  const [pinErr, setPinErr] = useState(false);
+  const [trainees, setTrainees] = useState([]);
+  const [att, setAtt] = useState({});
+  const [term, setTerm] = useState("T3");
+  const [session, setSession] = useState(null);
+  const [siName, setSiName] = useState("");
+  const [siHours, setSiHours] = useState(null);
+  const [siOk, setSiOk] = useState(false);
+  const [newT, setNewT] = useState({name:"",fte:1.0,activeTerms:["T1","T2","T3","T4"]});
+  const [editId, setEditId] = useState(null);
+  const [msg, setMsg] = useState("");
 
-    function StatusBadge({ status }) {
-      const st = STATUS_STYLE[status];
-      return (
-        <span style={{ display: "inline-block", padding: "2px 10px", borderRadius: 999, fontSize: 12, fontWeight: 600, background: st.border, color: st.text }}>
-          {st.label}
-        </span>
-      );
-    }
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get("signin")==="1") setView("signin");
+    setSession(resolveSession(new Date()));
+    setTrainees(load("trainees", TRAINEES));
+    setAtt(load("att", {}));
+  }, []);
 
-    // ─── Main App ────────────────────────────────────────────────────────────────
-    function App() {
-      const [view, setView] = useState("dashboard");
-      const [adminUnlocked, setAdminUnlocked] = useState(false);
-      const [pendingView, setPendingView] = useState("admin");
-      const [showPinModal, setShowPinModal] = useState(false);
-      const [pinInput, setPinInput] = useState("");
-      const [pinError, setPinError] = useState(false);
-      const [trainees, setTrainees] = useState([]);
-      const [attendance, setAttendance] = useState({});
-      const [activeTerm, setActiveTerm] = useState("T3");
-      const [loaded, setLoaded] = useState(false);
+  const pT = t => { setTrainees(t); save("trainees",t); };
+  const pA = a => { setAtt(a); save("att",a); };
 
-      // Sign-in state
-      const [sessionInfo, setSessionInfo] = useState(null);
-      const [signinTrainee, setSigninTrainee] = useState("");
-      const [signinHours, setSigninHours] = useState(null);
-      const [signinSuccess, setSigninSuccess] = useState(false);
+  function go(id) {
+    if (["admin","yearend","qr"].includes(id) && !unlocked) {
+      setPendingView(id); setShowPin(true); setPin(""); setPinErr(false);
+    } else setView(id);
+  }
 
-      // Admin state
-      const [newTrainee, setNewTrainee] = useState({ name: "", fte: 1.0, activeTerms: ["T1","T2","T3","T4"] });
-      const [editingId, setEditingId] = useState(null);
-      const [adminMsg, setAdminMsg] = useState("");
+  function tapPin(k) {
+    if (k==="⌫") { setPin(p=>p.slice(0,-1)); setPinErr(false); return; }
+    if (pin.length>=4) return;
+    const next = pin+k;
+    setPin(next); setPinErr(false);
+    if (next.length===4) setTimeout(()=>{
+      if (next===ADMIN_PIN) { setUnlocked(true); setShowPin(false); setView(pendingView); setPin(""); }
+      else { setPinErr(true); setPin(""); }
+    },120);
+  }
 
-      useEffect(() => {
-        const params = new URLSearchParams(window.location.search);
-        if (params.get("signin") === "1") setView("signin");
-        setSessionInfo(resolveSessionFromDate(new Date()));
-        const t = loadData("trainees", SEED_TRAINEES);
-        const a = loadData("attendance", {});
-        setTrainees(t);
-        setAttendance(a);
-        setLoaded(true);
-      }, []);
+  function signin() {
+    if (!siName||!siHours||!session?.sessionKey) return;
+    pA({...att,[siName]:{...(att[siName]||{}),[session.sessionKey]:siHours}});
+    setSiOk(true);
+    setTimeout(()=>{setSiOk(false);setSiName("");setSiHours(null);},3500);
+  }
 
-      const persistTrainees = (t) => { setTrainees(t); saveData("trainees", t); };
-      const persistAttendance = (a) => { setAttendance(a); saveData("attendance", a); };
+  const tHours = (id,termId) => Object.entries(att[id]||{}).filter(([k])=>termOf(k)===termId).reduce((s,[,h])=>s+h,0);
+  const yHours = id => Object.entries(att[id]||{}).filter(([k])=>termOf(k)!==TRIAL_TERM).reduce((s,[,h])=>s+h,0);
+  const tSess  = (id,termId) => Object.keys(att[id]||{}).filter(k=>termOf(k)===termId).length;
 
-      function handleNavClick(id) {
-        const protected_ = ["admin", "yearend", "qr"];
-        if (protected_.includes(id) && !adminUnlocked) {
-          setPendingView(id);
-          setShowPinModal(true);
-          setPinInput("");
-          setPinError(false);
-        } else {
-          setView(id);
-        }
-      }
+  function saveTr() {
+    if (!newT.name.trim()) return;
+    const updated = editId ? trainees.map(t=>t.id===editId?{...t,...newT}:t) : [...trainees,{id:"t"+Date.now(),...newT}];
+    pT(updated); setEditId(null);
+    setNewT({name:"",fte:1.0,activeTerms:["T1","T2","T3","T4"]});
+    setMsg(editId?"Trainee updated.":"Trainee added.");
+    setTimeout(()=>setMsg(""),2500);
+  }
 
-      function handleLock() { setAdminUnlocked(false); setView("dashboard"); }
+  const signinUrl = location.origin + location.pathname + "?signin=1";
+  const termTs = trainees.filter(t=>session?.termId&&t.activeTerms.includes(session.termId));
 
-      function handleSignin() {
-        if (!signinTrainee || !signinHours || !sessionInfo?.sessionKey) return;
-        const updated = {
-          ...attendance,
-          [signinTrainee]: { ...(attendance[signinTrainee] || {}), [sessionInfo.sessionKey]: signinHours },
-        };
-        persistAttendance(updated);
-        setSigninSuccess(true);
-        setTimeout(() => { setSigninSuccess(false); setSigninTrainee(""); setSigninHours(null); }, 3500);
-      }
-
-      function traineeTermHours(traineeId, termId) {
-        const rec = attendance[traineeId] || {};
-        return Object.entries(rec).filter(([k]) => termFromSessionKey(k) === termId).reduce((s, [, h]) => s + h, 0);
-      }
-      function traineeYearHours(traineeId) {
-        const rec = attendance[traineeId] || {};
-        return Object.entries(rec).filter(([k]) => termFromSessionKey(k) !== TRIAL_TERM).reduce((s, [, h]) => s + h, 0);
-      }
-      function sessionCountForTerm(traineeId, termId) {
-        return Object.keys(attendance[traineeId] || {}).filter((k) => termFromSessionKey(k) === termId).length;
-      }
-
-      function saveTrainee() {
-        if (!newTrainee.name.trim()) return;
-        let updated;
-        if (editingId) {
-          updated = trainees.map((t) => t.id === editingId ? { ...t, ...newTrainee } : t);
-          setEditingId(null);
-        } else {
-          updated = [...trainees, { id: "t" + Date.now(), ...newTrainee }];
-        }
-        persistTrainees(updated);
-        setNewTrainee({ name: "", fte: 1.0, activeTerms: ["T1","T2","T3","T4"] });
-        setAdminMsg(editingId ? "Trainee updated." : "Trainee added.");
-        setTimeout(() => setAdminMsg(""), 2500);
-      }
-
-      function removeTrainee(id) { persistTrainees(trainees.filter((t) => t.id !== id)); }
-      function startEdit(t) { setEditingId(t.id); setNewTrainee({ name: t.name, fte: t.fte, activeTerms: t.activeTerms }); }
-      function toggleTermForNew(termId) {
-        setNewTrainee((p) => ({
-          ...p,
-          activeTerms: p.activeTerms.includes(termId) ? p.activeTerms.filter((t) => t !== termId) : [...p.activeTerms, termId],
-        }));
-      }
-
-      const activeTermId = sessionInfo?.termId;
-      const termTrainees = trainees.filter((t) => activeTermId && t.activeTerms.includes(activeTermId));
-      const signinUrl = window.location.origin + window.location.pathname + "?signin=1";
-
-      if (!loaded) return (
-        <div style={S.loadingScreen}>
-          <div className="spinner" style={S.spinner} />
-          <p style={{ color: "#64748b", marginTop: 16 }}>Loading…</p>
+  return html`
+    <div>
+      <!-- Header -->
+      <div style=${hdr}>
+        <div>
+          <div style=${{fontSize:11,letterSpacing:"0.1em",textTransform:"uppercase",color:"#94a3b8",marginBottom:2}}>NSW Health · Emergency Medicine</div>
+          <div style=${{fontSize:18,fontWeight:700}}>Teaching Attendance Tracker</div>
         </div>
-      );
+        <nav style=${{display:"flex",gap:4,flexWrap:"wrap"}}>
+          ${[{id:"dashboard",l:"Dashboard"},{id:"signin",l:"Sign In"},{id:"qr",l:"QR Code 🔒"},{id:"admin",l:"Admin 🔒"},{id:"yearend",l:"Year End 🔒"}].map(v=>html`
+            <button key=${v.id} onClick=${()=>go(v.id)} style=${nb(view===v.id)}>${v.l}</button>`)}
+          ${unlocked && html`<button onClick=${()=>{setUnlocked(false);setView("dashboard");}} style=${{...nb(false),color:"#f87171",fontSize:12}}>🔓 Lock</button>`}
+        </nav>
+      </div>
 
-      return (
-        <div style={S.shell}>
-          {/* Header */}
-          <div style={S.header}>
-            <div>
-              <div style={S.eyebrow}>NSW Health · Emergency Medicine</div>
-              <div style={S.headerTitle}>Teaching Attendance Tracker</div>
-            </div>
-            <nav style={S.nav}>
-              {[
-                { id: "dashboard", label: "Dashboard" },
-                { id: "signin",    label: "Sign In" },
-                { id: "qr",        label: "QR Code 🔒" },
-                { id: "admin",     label: "Admin 🔒" },
-                { id: "yearend",   label: "Year End 🔒" },
-              ].map((v) => (
-                <button key={v.id} onClick={() => handleNavClick(v.id)}
-                  style={{ ...S.navBtn, ...(view === v.id ? S.navBtnActive : {}) }}>
-                  {v.label}
-                </button>
-              ))}
-              {adminUnlocked && (
-                <button onClick={handleLock} style={{ ...S.navBtn, color: "#f87171", fontSize: 12 }}>🔓 Lock</button>
-              )}
-            </nav>
+      <div style=${{padding:"24px",maxWidth:1100,margin:"0 auto"}}>
+
+        <!-- DASHBOARD -->
+        ${view==="dashboard" && html`<div>
+          <h2 style=${{fontSize:22,fontWeight:700,color:"#0f172a",margin:"0 0 16px 0"}}>Attendance Overview</h2>
+          <div style=${{display:"flex",gap:6,marginBottom:16,flexWrap:"wrap"}}>
+            ${TERMS.map(t=>html`<button key=${t.id} onClick=${()=>setTerm(t.id)} style=${tt(term===t.id,PAST_TERMS.includes(t.id)&&term!==t.id)}>
+              ${t.label}<span style=${{fontSize:11,fontWeight:400,opacity:0.75,marginTop:1}}>${t.months}</span>
+              ${PAST_TERMS.includes(t.id)&&html`<span style=${{fontSize:10,fontWeight:700,textTransform:"uppercase",background:"#f1f5f9",color:"#94a3b8",padding:"1px 6px",borderRadius:4,marginTop:3}}>past</span>`}
+              ${t.id===TRIAL_TERM&&html`<span style=${{fontSize:10,fontWeight:700,textTransform:"uppercase",background:"#ede9fe",color:"#7c3aed",padding:"1px 6px",borderRadius:4,marginTop:3}}>trial</span>`}
+            </button>`)}
+            <button onClick=${()=>setTerm("ALL")} style=${tt(term==="ALL",false)}>Full Year</button>
           </div>
 
-          <div style={S.content}>
+          ${term===TRIAL_TERM&&html`<div style=${{display:"flex",gap:14,background:"#faf5ff",border:"1.5px solid #c4b5fd",borderRadius:10,padding:"14px 18px",marginBottom:20}}>
+            <span style=${{fontSize:24}}>🧪</span>
+            <div>
+              <div style=${{fontWeight:700,color:"#5b21b6",fontSize:14,marginBottom:4}}>Trial Mode — Term 2 (May–Jul)</div>
+              <div style=${{fontSize:13,color:"#6d28d9",lineHeight:1.5}}>Attendance here is <strong>not counted</strong> toward official year totals. Live tracking begins Term 3, 3 August 2025.</div>
+            </div>
+          </div>`}
 
-            {/* ── DASHBOARD ── */}
-            {view === "dashboard" && (
-              <div>
-                <div style={S.sectionHeader}>
-                  <h2 style={S.sectionTitle}>Attendance Overview</h2>
-                  <div style={S.termTabs}>
-                    {TERMS.map((t) => {
-                      const isPast = PAST_TERMS.includes(t.id);
-                      const isTrial = t.id === TRIAL_TERM;
-                      return (
-                        <button key={t.id} onClick={() => setActiveTerm(t.id)}
-                          style={{ ...S.termTab, ...(activeTerm === t.id ? S.termTabActive : {}), ...(isPast && activeTerm !== t.id ? S.termTabPast : {}) }}>
-                          {t.label}
-                          <span style={S.termMonths}>{t.months}</span>
-                          {isPast && <span style={S.termTabBadge}>past</span>}
-                          {isTrial && <span style={{ ...S.termTabBadge, background: "#ede9fe", color: "#7c3aed" }}>trial</span>}
-                        </button>
-                      );
-                    })}
-                    <button onClick={() => setActiveTerm("ALL")}
-                      style={{ ...S.termTab, ...(activeTerm === "ALL" ? S.termTabActive : {}) }}>
-                      Full Year
-                    </button>
-                  </div>
-                </div>
+          <div style=${{display:"flex",gap:16,marginBottom:16,flexWrap:"wrap"}}>
+            ${Object.entries(STATUS).map(([k,v])=>html`<div key=${k} style=${{display:"flex",alignItems:"center",gap:6}}>
+              <div style=${{width:10,height:10,borderRadius:"50%",background:v.bd}}></div>
+              <span style=${{fontSize:13,color:"#475569"}}>${v.lb}</span>
+            </div>`)}
+          </div>
 
-                {activeTerm === TRIAL_TERM && (
-                  <div style={S.trialBanner}>
-                    <span style={{ fontSize: 24, flexShrink: 0 }}>🧪</span>
-                    <div>
-                      <div style={{ fontWeight: 700, color: "#5b21b6", fontSize: 14, marginBottom: 4 }}>Trial Mode — Term 2 (May–Jul)</div>
-                      <div style={{ fontSize: 13, color: "#6d28d9", lineHeight: 1.5 }}>
-                        This term is a sandbox for testing the system. Attendance recorded here is <strong>not counted</strong> toward trainees' official year totals. Live tracking begins Term 3, 3 August 2025.
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                <div style={S.legend}>
-                  {Object.entries(STATUS_STYLE).map(([k, v]) => (
-                    <div key={k} style={S.legendItem}>
-                      <div style={{ width: 10, height: 10, borderRadius: "50%", background: v.border }} />
-                      <span style={{ fontSize: 13, color: "#475569" }}>{v.label}</span>
-                    </div>
-                  ))}
-                </div>
-
-                <div style={S.tableWrap}>
-                  <table style={S.table}>
-                    <thead>
-                      <tr>
-                        <th style={{ ...S.th, textAlign: "left", minWidth: 160 }}>Trainee</th>
-                        <th style={S.th}>FTE</th>
-                        {activeTerm !== "ALL" ? (
-                          <>
-                            <th style={S.th}>Sessions</th>
-                            <th style={S.th}>Hours</th>
-                            <th style={S.th}>Required</th>
-                            <th style={S.th}>Status</th>
-                          </>
-                        ) : (
-                          <>
-                            <th style={S.th}>Year Hrs</th>
-                            <th style={S.th}>Required</th>
-                            {LIVE_TERMS.map((tid) => {
-                              const t = TERMS.find((x) => x.id === tid);
-                              return <th key={tid} style={S.th}>{t.label}</th>;
-                            })}
-                            <th style={S.th}>Year Status</th>
-                          </>
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {trainees.length === 0 && (
-                        <tr><td colSpan={9} style={{ textAlign: "center", padding: 32, color: "#94a3b8" }}>
-                          No trainees yet — go to Admin to add them.
-                        </td></tr>
-                      )}
-                      {activeTerm !== "ALL" && PAST_TERMS.includes(activeTerm) && (
-                        <tr>
-                          <td colSpan={6} style={{ textAlign: "center", padding: "40px 24px" }}>
-                            <div style={{ fontSize: 28, marginBottom: 10 }}>📁</div>
-                            <div style={{ fontWeight: 700, color: "#94a3b8", fontSize: 15 }}>Term 1 — Feb to Apr</div>
-                            <div style={{ color: "#cbd5e1", fontSize: 13, marginTop: 6 }}>
-                              This term has already passed. Tracking began from Term 2 (trial) and goes live in Term 3.
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                      {(activeTerm === "ALL" || !PAST_TERMS.includes(activeTerm)) && trainees.map((trainee) => {
-                        if (activeTerm !== "ALL") {
-                          const active = trainee.activeTerms.includes(activeTerm);
-                          if (!active) return (
-                            <tr key={trainee.id} style={{ background: "#f8fafc", opacity: 0.65 }}>
-                              <td style={S.tdName}>{trainee.name}</td>
-                              <td style={S.td}>{trainee.fte.toFixed(2)}</td>
-                              <td style={S.td} colSpan={4}><span style={S.exemptBadge}>Not rostered this term</span></td>
-                            </tr>
-                          );
-                          const hours = traineeTermHours(trainee.id, activeTerm);
-                          const required = requiredHoursForTerm(trainee.fte, activeTerm);
-                          const sessions = sessionCountForTerm(trainee.id, activeTerm);
-                          const status = getStatus(hours, required);
-                          return (
-                            <tr key={trainee.id} style={{ background: STATUS_STYLE[status].bg }}>
-                              <td style={S.tdName}>{trainee.name}</td>
-                              <td style={S.td}>{trainee.fte.toFixed(2)}</td>
-                              <td style={S.td}>{sessions}</td>
-                              <td style={S.td}>{hours}h</td>
-                              <td style={S.td}>{required.toFixed(1)}h</td>
-                              <td style={S.td}><StatusBadge status={status} /></td>
-                            </tr>
-                          );
-                        } else {
-                          const yearHours = traineeYearHours(trainee.id);
-                          const yearRequired = requiredHoursPerYear(trainee.fte);
-                          const yearStatus = getStatus(yearHours, yearRequired);
-                          return (
-                            <tr key={trainee.id} style={{ background: STATUS_STYLE[yearStatus].bg }}>
-                              <td style={S.tdName}>{trainee.name}</td>
-                              <td style={S.td}>{trainee.fte.toFixed(2)}</td>
-                              <td style={S.td}>{yearHours}h</td>
-                              <td style={S.td}>{yearRequired.toFixed(1)}h</td>
-                              {LIVE_TERMS.map((tid) => {
-                                const t = TERMS.find((x) => x.id === tid);
-                                if (!trainee.activeTerms.includes(t.id)) return (
-                                  <td key={tid} style={{ ...S.td, background: STATUS_STYLE.exempt.bg, color: STATUS_STYLE.exempt.text, fontSize: 12 }}>–</td>
-                                );
-                                const h = traineeTermHours(trainee.id, t.id);
-                                const req = requiredHoursForTerm(trainee.fte, t.id);
-                                const s = getStatus(h, req);
-                                return <td key={tid} style={{ ...S.td, background: STATUS_STYLE[s].bg, color: STATUS_STYLE[s].text, fontWeight: 600 }}>{h}h</td>;
-                              })}
-                              <td style={S.td}><StatusBadge status={yearStatus} /></td>
-                            </tr>
-                          );
-                        }
+          <div style=${{overflowX:"auto",borderRadius:10,border:"1px solid #e2e8f0"}}>
+            <table style=${{width:"100%",borderCollapse:"collapse",background:"white",fontSize:14}}>
+              <thead><tr>
+                <th style=${th(true)}>Trainee</th>
+                <th style=${th()}>FTE</th>
+                ${term!=="ALL"
+                  ? html`<th style=${th()}>Sessions</th><th style=${th()}>Hours</th><th style=${th()}>Required</th><th style=${th()}>Status</th>`
+                  : html`<th style=${th()}>Year Hrs</th><th style=${th()}>Required</th>
+                    ${LIVE_TERMS.map(tid=>html`<th key=${tid} style=${th()}>${TERMS.find(x=>x.id===tid).label}</th>`)}
+                    <th style=${th()}>Year Status</th>`
+                }
+              </tr></thead>
+              <tbody>
+                ${trainees.length===0&&html`<tr><td colspan="9" style=${{textAlign:"center",padding:32,color:"#94a3b8"}}>No trainees yet — go to Admin.</td></tr>`}
+                ${term!=="ALL"&&PAST_TERMS.includes(term)&&html`<tr><td colspan="6" style=${{textAlign:"center",padding:"40px 24px"}}>
+                  <div style=${{fontSize:28,marginBottom:10}}>📁</div>
+                  <div style=${{fontWeight:700,color:"#94a3b8",fontSize:15}}>Term 1 — Feb to Apr</div>
+                  <div style=${{color:"#cbd5e1",fontSize:13,marginTop:6}}>This term has already passed. Live tracking begins Term 3.</div>
+                </td></tr>`}
+                ${(term==="ALL"||!PAST_TERMS.includes(term))&&trainees.map(tr=>{
+                  if (term!=="ALL") {
+                    if (!tr.activeTerms.includes(term)) return html`<tr key=${tr.id} style=${{background:"#f8fafc",opacity:0.65}}>
+                      <td style=${{...td,fontWeight:600,color:"#0f172a"}}>${tr.name}</td>
+                      <td style=${td}>${tr.fte.toFixed(2)}</td>
+                      <td style=${td} colspan="4"><span style=${{fontSize:12,color:"#94a3b8",fontStyle:"italic"}}>Not rostered this term</span></td>
+                    </tr>`;
+                    const h=tHours(tr.id,term),req=reqForTerm(tr.fte,term),s=status(h,req);
+                    return html`<tr key=${tr.id} style=${{background:STATUS[s].bg}}>
+                      <td style=${{...td,fontWeight:600,color:"#0f172a",textAlign:"left"}}>${tr.name}</td>
+                      <td style=${td}>${tr.fte.toFixed(2)}</td>
+                      <td style=${td}>${tSess(tr.id,term)}</td>
+                      <td style=${td}>${h}h</td>
+                      <td style=${td}>${req.toFixed(1)}h</td>
+                      <td style=${td}><span style=${{display:"inline-block",padding:"2px 10px",borderRadius:999,fontSize:12,fontWeight:600,background:STATUS[s].bd,color:STATUS[s].tx}}>${STATUS[s].lb}</span></td>
+                    </tr>`;
+                  } else {
+                    const yh=yHours(tr.id),yr=reqPerYear(tr.fte),ys=status(yh,yr);
+                    return html`<tr key=${tr.id} style=${{background:STATUS[ys].bg}}>
+                      <td style=${{...td,fontWeight:600,color:"#0f172a",textAlign:"left"}}>${tr.name}</td>
+                      <td style=${td}>${tr.fte.toFixed(2)}</td>
+                      <td style=${td}>${yh}h</td>
+                      <td style=${td}>${yr.toFixed(1)}h</td>
+                      ${LIVE_TERMS.map(tid=>{
+                        const t=TERMS.find(x=>x.id===tid);
+                        if (!tr.activeTerms.includes(t.id)) return html`<td key=${tid} style=${{...td,background:STATUS.exempt.bg,color:STATUS.exempt.tx,fontSize:12}}>–</td>`;
+                        const h2=tHours(tr.id,t.id),r2=reqForTerm(tr.fte,t.id),s2=status(h2,r2);
+                        return html`<td key=${tid} style=${{...td,background:STATUS[s2].bg,color:STATUS[s2].tx,fontWeight:600}}>${h2}h</td>`;
                       })}
-                    </tbody>
-                  </table>
-                </div>
+                      <td style=${td}><span style=${{display:"inline-block",padding:"2px 10px",borderRadius:999,fontSize:12,fontWeight:600,background:STATUS[ys].bd,color:STATUS[ys].tx}}>${STATUS[ys].lb}</span></td>
+                    </tr>`;
+                  }
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div style=${{marginTop:20,padding:"14px 18px",background:"#eff6ff",borderRadius:8,border:"1px solid #bfdbfe",color:"#1e40af",fontSize:13,lineHeight:1.7}}>
+            <div style=${{fontWeight:700,marginBottom:4}}>Attendance requirements</div>
+            <div>50 sessions/year · 4 hrs each · 70% threshold</div>
+            <div style=${{marginTop:4}}>FTE 1.0 → ${reqPerYear(1.0).toFixed(0)}h/yr · FTE 0.75 → ${reqPerYear(0.75).toFixed(0)}h/yr · FTE 0.5 → ${reqPerYear(0.5).toFixed(0)}h/yr</div>
+          </div>
+        </div>`}
 
-                <div style={S.infoCard}>
-                  <div style={{ fontWeight: 700, marginBottom: 4 }}>Attendance requirements</div>
-                  <div>50 sessions/year · 4 hrs each · 70% threshold</div>
-                  <div style={{ marginTop: 4 }}>
-                    FTE 1.0 → {requiredHoursPerYear(1.0).toFixed(0)}h/yr &nbsp;·&nbsp;
-                    FTE 0.75 → {requiredHoursPerYear(0.75).toFixed(0)}h/yr &nbsp;·&nbsp;
-                    FTE 0.5 → {requiredHoursPerYear(0.5).toFixed(0)}h/yr
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* ── SIGN IN ── */}
-            {view === "signin" && (
-              <div style={S.centeredCard}>
-                <div style={S.signinCard}>
-                  <div style={{ textAlign: "center", marginBottom: 24 }}>
-                    <div style={{ fontSize: 40, marginBottom: 8 }}>📋</div>
-                    <h2 style={{ fontSize: 22, fontWeight: 700, color: "#0f172a", margin: 0 }}>Teaching Session Sign-In</h2>
-                    <p style={{ color: "#64748b", fontSize: 13, marginTop: 4 }}>ED Teaching Program · NSW Health</p>
-                  </div>
-
-                  {signinSuccess ? (
-                    <div style={{ textAlign: "center", padding: "36px 16px", background: "#d1fae5", borderRadius: 12 }}>
-                      <div style={{ fontSize: 44 }}>✅</div>
-                      <div style={{ fontWeight: 700, fontSize: 20, color: "#065f46", marginTop: 10 }}>Sign-in recorded!</div>
-                      <div style={{ color: "#059669", marginTop: 6, fontSize: 14 }}>Thanks — see you next week.</div>
+        <!-- SIGN IN -->
+        ${view==="signin" && html`<div style=${{display:"flex",justifyContent:"center",paddingTop:8}}>
+          <div style=${{background:"white",borderRadius:16,padding:32,boxShadow:"0 4px 24px rgba(0,0,0,0.08)",width:"100%",maxWidth:440,border:"1px solid #e2e8f0"}}>
+            <div style=${{textAlign:"center",marginBottom:24}}>
+              <div style=${{fontSize:40,marginBottom:8}}>📋</div>
+              <h2 style=${{fontSize:22,fontWeight:700,color:"#0f172a",margin:0}}>Teaching Session Sign-In</h2>
+              <p style=${{color:"#64748b",fontSize:13,marginTop:4}}>ED Teaching Program · NSW Health</p>
+            </div>
+            ${siOk
+              ? html`<div style=${{textAlign:"center",padding:"36px 16px",background:"#d1fae5",borderRadius:12}}>
+                  <div style=${{fontSize:44}}>✅</div>
+                  <div style=${{fontWeight:700,fontSize:20,color:"#065f46",marginTop:10}}>Sign-in recorded!</div>
+                  <div style=${{color:"#059669",marginTop:6,fontSize:14}}>Thanks — see you next week.</div>
+                </div>`
+              : session?.termId
+                ? html`<div>
+                    <div style=${{background:"#f0fdf4",border:"1.5px solid #86efac",borderRadius:10,padding:"14px 16px",marginBottom:20}}>
+                      <div style=${{fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.08em",color:"#16a34a",marginBottom:4}}>Today's session detected</div>
+                      <div style=${{fontSize:16,fontWeight:700,color:"#0f172a"}}>${session.nearestLabel}</div>
+                      <div style=${{fontSize:13,color:"#475569",marginTop:2}}>${TERMS.find(t=>t.id===session.termId)?.label} · ${TERMS.find(t=>t.id===session.termId)?.months} · ${TEACHING_TIME}</div>
+                      ${session.minDiff>0&&html`<div style=${{fontSize:12,color:"#92400e",marginTop:8,background:"#fef3c7",padding:"6px 10px",borderRadius:6}}>⚠️ Scanning ${session.minDiff} day${session.minDiff>1?"s":""} away from the teaching day.</div>`}
+                      ${session.termId===TRIAL_TERM&&html`<div style=${{fontSize:12,color:"#5b21b6",marginTop:8,background:"#ede9fe",padding:"6px 10px",borderRadius:6}}>🧪 Trial mode — won't count toward your official record.</div>`}
                     </div>
-                  ) : sessionInfo?.termId ? (
-                    <>
-                      <div style={S.sessionBanner}>
-                        <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: "#16a34a", marginBottom: 4 }}>Today's session detected</div>
-                        <div style={{ fontSize: 16, fontWeight: 700, color: "#0f172a" }}>{sessionInfo.nearestLabel}</div>
-                        <div style={{ fontSize: 13, color: "#475569", marginTop: 2 }}>
-                          {TERMS.find(t => t.id === sessionInfo.termId)?.label} · {TERMS.find(t => t.id === sessionInfo.termId)?.months} · {TEACHING_TIME}
-                        </div>
-                        {sessionInfo.minDiff > 0 && (
-                          <div style={{ fontSize: 12, color: "#92400e", marginTop: 8, background: "#fef3c7", padding: "6px 10px", borderRadius: 6 }}>
-                            ⚠️ Scanning {sessionInfo.minDiff} day{sessionInfo.minDiff > 1 ? "s" : ""} away from the teaching day — recording for the nearest session.
-                          </div>
-                        )}
-                        {sessionInfo.termId === TRIAL_TERM && (
-                          <div style={{ fontSize: 12, color: "#5b21b6", marginTop: 8, background: "#ede9fe", padding: "6px 10px", borderRadius: 6 }}>
-                            🧪 Trial mode — this sign-in is for testing only and won't count toward your official record.
-                          </div>
-                        )}
-                      </div>
-
-                      <div style={S.formGroup}>
-                        <label style={S.label}>Your name</label>
-                        <select style={S.select} value={signinTrainee} onChange={(e) => setSigninTrainee(e.target.value)}>
-                          <option value="">— Select your name —</option>
-                          {termTrainees.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                          {termTrainees.length === 0 && <option disabled>No trainees rostered this term</option>}
-                        </select>
-                      </div>
-
-                      <div style={S.formGroup}>
-                        <label style={S.label}>Hours attended</label>
-                        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
-                          {[1,2,3,4].map((h) => (
-                            <button key={h} onClick={() => setSigninHours(h)}
-                              style={{ ...S.hourBtn, ...(signinHours === h ? S.hourBtnActive : {}) }}>
-                              {h}h
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <button onClick={handleSignin} disabled={!signinTrainee || !signinHours}
-                        style={{ ...S.submitBtn, ...(!signinTrainee || !signinHours ? { background: "#cbd5e1", cursor: "not-allowed" } : {}) }}>
-                        Submit Sign-In
-                      </button>
-                    </>
-                  ) : (
-                    <div style={{ textAlign: "center", padding: "24px 0", color: "#64748b" }}>
-                      <div style={{ fontSize: 32 }}>📅</div>
-                      <div style={{ marginTop: 12, fontWeight: 600, color: "#0f172a" }}>No teaching session detected</div>
-                      <div style={{ fontSize: 13, marginTop: 6 }}>Today doesn't appear to be within 3 days of a teaching session. Contact the admin if this seems wrong.</div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* ── QR CODE ── */}
-            {view === "qr" && (
-              <div>
-                <div style={S.sectionHeader}>
-                  <h2 style={S.sectionTitle}>Sign-In QR Code</h2>
-                  <p style={{ color: "#64748b", marginTop: 6, fontSize: 14 }}>Print this once and leave it in the teaching room. Session date is detected automatically.</p>
-                </div>
-                <div style={{ display: "flex", gap: 32, flexWrap: "wrap", background: "white", borderRadius: 14, padding: 32, border: "1px solid #e2e8f0", boxShadow: "0 2px 12px rgba(0,0,0,0.06)" }}>
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, minWidth: 240 }}>
-                    <QRCode url={signinUrl} size={240} />
-                    <div style={{ fontSize: 20, fontWeight: 800, color: "#0f172a", textAlign: "center" }}>ED Teaching Sign-In</div>
-                    <div style={{ fontSize: 14, color: "#475569", textAlign: "center" }}>Scan to record your attendance</div>
-                    <div style={{ fontSize: 12, color: "#94a3b8", textAlign: "center", fontStyle: "italic" }}>Session date detected automatically</div>
-                  </div>
-                  <div style={{ flex: 1, minWidth: 240 }}>
-                    <h3 style={{ fontSize: 16, fontWeight: 700, color: "#0f172a", margin: "0 0 16px 0" }}>How it works</h3>
-                    {["Trainee scans this code on their phone","App detects today's date and maps it to the correct term & session","Trainee selects their name and hours attended","Attendance is recorded instantly"].map((step, i) => (
-                      <div key={i} style={{ display: "flex", alignItems: "flex-start", gap: 10, marginBottom: 12, fontSize: 14, color: "#334155" }}>
-                        <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 24, height: 24, borderRadius: "50%", background: "#1e293b", color: "white", fontSize: 12, fontWeight: 700, flexShrink: 0 }}>{i+1}</span>
-                        {step}
-                      </div>
-                    ))}
-                    <div style={{ fontSize: 13, color: "#475569", background: "#f8fafc", borderRadius: 7, padding: "10px 12px", marginBottom: 8, border: "1px solid #e2e8f0" }}>
-                      <strong>Teaching day:</strong> Thursday, 12:00–16:00
-                    </div>
-                    <div style={{ fontSize: 13, color: "#475569", background: "#f8fafc", borderRadius: 7, padding: "10px 12px", marginBottom: 8, border: "1px solid #e2e8f0" }}>
-                      <strong>Tolerance window:</strong> Trainees can scan up to ±3 days from Thursday and it will still record correctly.
-                    </div>
-                    <div style={{ marginTop: 16 }}>
-                      <div style={{ fontSize: 12, color: "#94a3b8", marginBottom: 6, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em" }}>QR link</div>
-                      <div style={{ fontSize: 11, color: "#64748b", background: "#f1f5f9", padding: "8px 10px", borderRadius: 6, wordBreak: "break-all", fontFamily: "monospace" }}>{signinUrl}</div>
-                    </div>
-                    <button onClick={() => window.print()} style={{ ...S.primaryBtn, marginTop: 20, width: "100%" }}>🖨️ Print QR Code</button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* ── ADMIN ── */}
-            {view === "admin" && (
-              <div>
-                <div style={S.sectionHeader}><h2 style={S.sectionTitle}>Trainee Management</h2></div>
-                {adminMsg && <div style={S.adminMsg}>{adminMsg}</div>}
-
-                <div style={S.adminCard}>
-                  <h3 style={S.adminCardTitle}>{editingId ? "Edit Trainee" : "Add New Trainee"}</h3>
-                  <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 8 }}>
-                    <div style={{ ...S.formGroup, flex: 2 }}>
-                      <label style={S.label}>Full name</label>
-                      <input style={S.input} placeholder="Dr Jane Smith" value={newTrainee.name}
-                        onChange={(e) => setNewTrainee((p) => ({ ...p, name: e.target.value }))} />
-                    </div>
-                    <div style={{ ...S.formGroup, flex: 1 }}>
-                      <label style={S.label}>FTE</label>
-                      <select style={S.select} value={newTrainee.fte}
-                        onChange={(e) => setNewTrainee((p) => ({ ...p, fte: parseFloat(e.target.value) }))}>
-                        {FTE_OPTIONS.map((f) => <option key={f} value={f}>{f.toFixed(2)}</option>)}
+                    <div style=${{marginBottom:16}}>
+                      <label style=${{display:"block",fontSize:12,fontWeight:600,color:"#475569",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.05em"}}>Your name</label>
+                      <select style=${sel} value=${siName} onChange=${e=>setSiName(e.target.value)}>
+                        <option value="">— Select your name —</option>
+                        ${termTs.map(t=>html`<option key=${t.id} value=${t.id}>${t.name}</option>`)}
                       </select>
                     </div>
-                  </div>
-                  <div style={S.formGroup}>
-                    <label style={S.label}>Active terms</label>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      {TERMS.map((t) => (
-                        <button key={t.id} onClick={() => toggleTermForNew(t.id)}
-                          style={{ ...S.termToggle, ...(newTrainee.activeTerms.includes(t.id) ? S.termToggleActive : {}) }}>
-                          {t.label} <span style={{ fontSize: 11, opacity: 0.75 }}>{t.months}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <button onClick={saveTrainee} style={S.primaryBtn}>{editingId ? "Save Changes" : "Add Trainee"}</button>
-                    {editingId && <button onClick={() => { setEditingId(null); setNewTrainee({ name: "", fte: 1.0, activeTerms: ["T1","T2","T3","T4"] }); }} style={S.secondaryBtn}>Cancel</button>}
-                  </div>
-                </div>
-
-                <div style={S.adminCard}>
-                  <h3 style={S.adminCardTitle}>Current Trainees ({trainees.length})</h3>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {trainees.map((t) => (
-                      <div key={t.id} style={S.traineeRow}>
-                        <div>
-                          <div style={S.traineeName}>{t.name}</div>
-                          <div style={S.traineeMeta}>FTE {t.fte.toFixed(2)} · {t.activeTerms.join(", ") || "No terms"}</div>
-                        </div>
-                        <div style={{ display: "flex", gap: 6 }}>
-                          <button onClick={() => startEdit(t)} style={S.editBtn}>Edit</button>
-                          <button onClick={() => removeTrainee(t.id)} style={S.removeBtn}>Remove</button>
-                        </div>
+                    <div style=${{marginBottom:16}}>
+                      <label style=${{display:"block",fontSize:12,fontWeight:600,color:"#475569",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.05em"}}>Hours attended</label>
+                      <div style=${{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:8}}>
+                        ${[1,2,3,4].map(h=>html`<button key=${h} onClick=${()=>setSiHours(h)}
+                          style=${{padding:"14px 0",borderRadius:8,border:"1.5px solid #e2e8f0",background:siHours===h?"#3b82f6":"white",fontSize:18,fontWeight:700,color:siHours===h?"white":"#475569",cursor:"pointer"}}>${h}h</button>`)}
                       </div>
-                    ))}
-                  </div>
-                </div>
-
-                <ManualEntry trainees={trainees} attendance={attendance} onSave={persistAttendance} />
-              </div>
-            )}
-
-            {/* ── YEAR END ── */}
-            {view === "yearend" && (
-              <YearEnd trainees={trainees} onRollover={(idsToKeep) => {
-                persistTrainees(trainees.filter((t) => idsToKeep.includes(t.id)));
-                persistAttendance({});
-                setView("admin");
-                setAdminMsg("Year-end rollover complete. Attendance reset.");
-                setTimeout(() => setAdminMsg(""), 3000);
-              }} />
-            )}
-
-          </div>
-
-          {/* PIN Modal */}
-          {showPinModal && (
-            <div style={S.pinOverlay}>
-              <div style={S.pinModal}>
-                <div style={{ fontSize: 36, marginBottom: 12 }}>🔐</div>
-                <h3 style={{ fontSize: 20, fontWeight: 700, color: "#0f172a", margin: "0 0 6px 0" }}>Admin Access</h3>
-                <p style={{ fontSize: 13, color: "#64748b", marginBottom: 20 }}>Enter your 4-digit PIN to continue</p>
-                <div style={{ display: "flex", justifyContent: "center", gap: 12, marginBottom: 8 }}>
-                  {[0,1,2,3].map((i) => (
-                    <div key={i} style={{ width: 14, height: 14, borderRadius: "50%", border: "2px solid #cbd5e1", background: pinInput.length > i ? "#1e293b" : "white", transition: "all 0.15s" }} />
-                  ))}
-                </div>
-                {pinError && <div style={{ fontSize: 13, color: "#dc2626", marginBottom: 12, fontWeight: 500 }}>Incorrect PIN — try again</div>}
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, margin: "16px 0" }}>
-                  {[1,2,3,4,5,6,7,8,9,"",0,"⌫"].map((k, i) => (
-                    <button key={i}
-                      onClick={() => {
-                        if (k === "⌫") { setPinInput(p => p.slice(0,-1)); setPinError(false); }
-                        else if (k !== "" && pinInput.length < 4) {
-                          const next = pinInput + k;
-                          setPinInput(next);
-                          setPinError(false);
-                          if (next.length === 4) {
-                            setTimeout(() => {
-                              if (next === ADMIN_PIN) {
-                                setAdminUnlocked(true);
-                                setShowPinModal(false);
-                                setView(pendingView);
-                                setPinInput("");
-                                setPinError(false);
-                              } else {
-                                setPinError(true);
-                                setPinInput("");
-                              }
-                            }, 120);
-                          }
-                        }
-                      }}
-                      style={{ ...S.pinKey, ...(k === "" ? { visibility: "hidden" } : {}) }}>
-                      {k}
+                    </div>
+                    <button onClick=${signin} disabled=${!siName||!siHours}
+                      style=${{width:"100%",padding:"13px 0",borderRadius:9,background:(!siName||!siHours)?"#cbd5e1":"#1e293b",color:"white",fontSize:15,fontWeight:700,border:"none",cursor:(!siName||!siHours)?"not-allowed":"pointer",marginTop:8}}>
+                      Submit Sign-In
                     </button>
-                  ))}
-                </div>
-                <button onClick={() => { setShowPinModal(false); setPinInput(""); setPinError(false); }} style={S.pinCancel}>Cancel</button>
-              </div>
-            </div>
-          )}
-        </div>
-      );
-    }
-
-    // ─── Manual Entry ─────────────────────────────────────────────────────────────
-    function ManualEntry({ trainees, attendance, onSave }) {
-      const [term, setTerm] = useState("T3");
-      const [dateStr, setDateStr] = useState(() => new Date().toISOString().split("T")[0]);
-      const [traineeId, setTraineeId] = useState("");
-      const [hours, setHours] = useState("");
-      const [msg, setMsg] = useState("");
-
-      function save() {
-        if (!traineeId || !hours || !dateStr) return;
-        const key = `${term}-${dateStr}`;
-        const updated = { ...attendance, [traineeId]: { ...(attendance[traineeId] || {}), [key]: parseInt(hours) } };
-        onSave(updated);
-        setMsg("Entry saved.");
-        setTimeout(() => setMsg(""), 2000);
-      }
-      function clearEntry() {
-        if (!traineeId || !dateStr) return;
-        const key = `${term}-${dateStr}`;
-        const rec = { ...(attendance[traineeId] || {}) };
-        delete rec[key];
-        onSave({ ...attendance, [traineeId]: rec });
-        setMsg("Entry cleared.");
-        setTimeout(() => setMsg(""), 2000);
-      }
-
-      return (
-        <div style={S.adminCard}>
-          <h3 style={S.adminCardTitle}>Manual Attendance Entry</h3>
-          <p style={{ color: "#64748b", fontSize: 13, marginBottom: 16 }}>Record or correct attendance for any session by date.</p>
-          {msg && <div style={S.adminMsg}>{msg}</div>}
-          <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 8 }}>
-            <div style={S.formGroup}>
-              <label style={S.label}>Term</label>
-              <select style={S.select} value={term} onChange={(e) => setTerm(e.target.value)}>
-                {TERMS.map((t) => <option key={t.id} value={t.id}>{t.label} ({t.months})</option>)}
-              </select>
-            </div>
-            <div style={S.formGroup}>
-              <label style={S.label}>Session date</label>
-              <input type="date" style={S.input} value={dateStr} onChange={(e) => setDateStr(e.target.value)} />
-            </div>
-            <div style={S.formGroup}>
-              <label style={S.label}>Trainee</label>
-              <select style={S.select} value={traineeId} onChange={(e) => setTraineeId(e.target.value)}>
-                <option value="">— Select —</option>
-                {trainees.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-              </select>
-            </div>
-            <div style={S.formGroup}>
-              <label style={S.label}>Hours</label>
-              <select style={S.select} value={hours} onChange={(e) => setHours(e.target.value)}>
-                <option value="">—</option>
-                {[1,2,3,4].map((h) => <option key={h} value={h}>{h}</option>)}
-              </select>
-            </div>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button onClick={save} style={S.primaryBtn}>Save Entry</button>
-            <button onClick={clearEntry} style={S.secondaryBtn}>Clear Entry</button>
-          </div>
-        </div>
-      );
-    }
-
-    // ─── Year End ─────────────────────────────────────────────────────────────────
-    function YearEnd({ trainees, onRollover }) {
-      const [keep, setKeep] = useState(trainees.map((t) => t.id));
-      const [confirmed, setConfirmed] = useState(false);
-      useEffect(() => setKeep(trainees.map((t) => t.id)), [trainees]);
-
-      return (
-        <div>
-          <div style={S.sectionHeader}>
-            <h2 style={S.sectionTitle}>Year-End Rollover</h2>
-            <p style={{ color: "#64748b", marginTop: 4, fontSize: 14 }}>Select trainees continuing next year. All attendance data will be reset.</p>
-          </div>
-          <div style={S.adminCard}>
-            <h3 style={S.adminCardTitle}>Select trainees to retain</h3>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {trainees.map((t) => (
-                <div key={t.id} style={{ ...S.traineeRow, cursor: "pointer" }}
-                  onClick={() => setKeep((p) => p.includes(t.id) ? p.filter((x) => x !== t.id) : [...p, t.id])}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                    <div style={{ width: 20, height: 20, borderRadius: 4, border: "2px solid #3b82f6", background: keep.includes(t.id) ? "#3b82f6" : "white", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                      {keep.includes(t.id) && <span style={{ color: "white", fontSize: 13 }}>✓</span>}
-                    </div>
-                    <div>
-                      <div style={S.traineeName}>{t.name}</div>
-                      <div style={S.traineeMeta}>FTE {t.fte.toFixed(2)} · {t.activeTerms.join(", ")}</div>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div style={{ marginTop: 20, padding: "12px 16px", background: "#fef3c7", borderRadius: 8, border: "1px solid #fcd34d", marginBottom: 16, fontSize: 13 }}>
-              ⚠️ <strong>This permanently deletes all attendance records</strong> and removes unchecked trainees.
-            </div>
-            {!confirmed
-              ? <button onClick={() => setConfirmed(true)} style={S.dangerBtn}>Proceed with Year-End Rollover</button>
-              : <div style={{ display: "flex", gap: 8 }}>
-                  <button onClick={() => onRollover(keep)} style={S.dangerBtn}>✓ Confirm ({keep.length} trainees retained)</button>
-                  <button onClick={() => setConfirmed(false)} style={S.secondaryBtn}>Cancel</button>
-                </div>
+                  </div>`
+                : html`<div style=${{textAlign:"center",padding:"24px 0",color:"#64748b"}}>
+                    <div style=${{fontSize:32}}>📅</div>
+                    <div style=${{marginTop:12,fontWeight:600,color:"#0f172a"}}>No teaching session detected</div>
+                    <div style=${{fontSize:13,marginTop:6}}>Today doesn't appear to be within 3 days of a teaching session.</div>
+                  </div>`
             }
           </div>
+        </div>`}
+
+        <!-- QR -->
+        ${view==="qr" && html`<div>
+          <h2 style=${{fontSize:22,fontWeight:700,color:"#0f172a",margin:"0 0 8px 0"}}>Sign-In QR Code</h2>
+          <p style=${{color:"#64748b",marginBottom:20,fontSize:14}}>Print this once and leave it in the teaching room. Session date is detected automatically.</p>
+          <div style=${{display:"flex",gap:32,flexWrap:"wrap",background:"white",borderRadius:14,padding:32,border:"1px solid #e2e8f0"}}>
+            <div style=${{display:"flex",flexDirection:"column",alignItems:"center",gap:12}}>
+              <img src=${"https://api.qrserver.com/v1/create-qr-code/?size=240x240&data="+encodeURIComponent(signinUrl)}
+                alt="QR Code" width="240" height="240"
+                style=${{borderRadius:10,border:"3px solid #e2e8f0",display:"block"}}/>
+              <div style=${{fontSize:20,fontWeight:800,color:"#0f172a"}}>ED Teaching Sign-In</div>
+              <div style=${{fontSize:14,color:"#475569"}}>Scan to record your attendance</div>
+              <div style=${{fontSize:12,color:"#94a3b8",fontStyle:"italic"}}>Session date detected automatically</div>
+            </div>
+            <div style=${{flex:1,minWidth:240}}>
+              <h3 style=${{fontSize:16,fontWeight:700,color:"#0f172a",margin:"0 0 16px 0"}}>How it works</h3>
+              ${["Trainee scans this code on their phone","App detects today's date and maps it to the correct term & session","Trainee selects their name and hours attended","Attendance is recorded instantly"].map((s,i)=>html`
+                <div key=${i} style=${{display:"flex",alignItems:"flex-start",gap:10,marginBottom:12,fontSize:14,color:"#334155"}}>
+                  <span style=${{display:"inline-flex",alignItems:"center",justifyContent:"center",width:24,height:24,borderRadius:"50%",background:"#1e293b",color:"white",fontSize:12,fontWeight:700,flexShrink:0}}>${i+1}</span>
+                  ${s}
+                </div>`)}
+              <div style=${{fontSize:13,color:"#475569",background:"#f8fafc",borderRadius:7,padding:"10px 12px",marginBottom:8,border:"1px solid #e2e8f0"}}><strong>Teaching day:</strong> Thursday, 12:00–16:00</div>
+              <div style=${{fontSize:13,color:"#475569",background:"#f8fafc",borderRadius:7,padding:"10px 12px",marginBottom:8,border:"1px solid #e2e8f0"}}><strong>Tolerance:</strong> Trainees can scan up to ±3 days from Thursday.</div>
+              <div style=${{marginTop:16}}>
+                <div style=${{fontSize:12,color:"#94a3b8",marginBottom:6,fontWeight:600,textTransform:"uppercase",letterSpacing:"0.05em"}}>QR Link</div>
+                <div style=${{fontSize:11,color:"#64748b",background:"#f1f5f9",padding:"8px 10px",borderRadius:6,wordBreak:"break-all",fontFamily:"monospace"}}>${signinUrl}</div>
+              </div>
+              <button onClick=${()=>window.print()} style=${{...btn(),marginTop:20,width:"100%"}}>🖨️ Print QR Code</button>
+            </div>
+          </div>
+        </div>`}
+
+        <!-- ADMIN -->
+        ${view==="admin" && html`<div>
+          <h2 style=${{fontSize:22,fontWeight:700,color:"#0f172a",margin:"0 0 16px 0"}}>Trainee Management</h2>
+          ${msg&&html`<div style=${{padding:"10px 16px",borderRadius:8,background:"#d1fae5",color:"#065f46",fontSize:13,marginBottom:16,fontWeight:500}}>${msg}</div>`}
+          <div style=${card}>
+            <h3 style=${{fontSize:16,fontWeight:700,color:"#0f172a",margin:"0 0 18px 0"}}>${editId?"Edit Trainee":"Add New Trainee"}</h3>
+            <div style=${{display:"flex",gap:16,flexWrap:"wrap",marginBottom:8}}>
+              <div style=${{flex:2,marginBottom:16}}>
+                <label style=${{display:"block",fontSize:12,fontWeight:600,color:"#475569",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.05em"}}>Full name</label>
+                <input style=${inp} placeholder="Dr Jane Smith" value=${newT.name} onInput=${e=>setNewT(p=>({...p,name:e.target.value}))}/>
+              </div>
+              <div style=${{flex:1,marginBottom:16}}>
+                <label style=${{display:"block",fontSize:12,fontWeight:600,color:"#475569",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.05em"}}>FTE</label>
+                <select style=${sel} value=${newT.fte} onChange=${e=>setNewT(p=>({...p,fte:parseFloat(e.target.value)}))}>
+                  ${FTE_OPTIONS.map(f=>html`<option key=${f} value=${f}>${f.toFixed(2)}</option>`)}
+                </select>
+              </div>
+            </div>
+            <div style=${{marginBottom:16}}>
+              <label style=${{display:"block",fontSize:12,fontWeight:600,color:"#475569",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.05em"}}>Active terms</label>
+              <div style=${{display:"flex",flexWrap:"wrap"}}>
+                ${TERMS.map(t=>html`<button key=${t.id} onClick=${()=>setNewT(p=>({...p,activeTerms:p.activeTerms.includes(t.id)?p.activeTerms.filter(x=>x!==t.id):[...p.activeTerms,t.id]}))}
+                  style=${{padding:"7px 14px",borderRadius:7,border:"1.5px solid #e2e8f0",background:newT.activeTerms.includes(t.id)?"#1e293b":"white",color:newT.activeTerms.includes(t.id)?"white":"#64748b",cursor:"pointer",fontSize:13,fontWeight:500,marginRight:8,marginBottom:8}}>
+                  ${t.label} ${t.months}
+                </button>`)}
+              </div>
+            </div>
+            <div style=${{display:"flex",gap:8}}>
+              <button onClick=${saveTr} style=${btn()}>${editId?"Save Changes":"Add Trainee"}</button>
+              ${editId&&html`<button onClick=${()=>{setEditId(null);setNewT({name:"",fte:1.0,activeTerms:["T1","T2","T3","T4"]});}} style=${{...btn("#64748b")}}>Cancel</button>`}
+            </div>
+          </div>
+          <div style=${card}>
+            <h3 style=${{fontSize:16,fontWeight:700,color:"#0f172a",margin:"0 0 18px 0"}}>Current Trainees (${trainees.length})</h3>
+            ${trainees.map(t=>html`<div key=${t.id} style=${{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 16px",borderRadius:8,background:"#f8fafc",border:"1px solid #f1f5f9",marginBottom:8}}>
+              <div>
+                <div style=${{fontWeight:600,color:"#0f172a",fontSize:14}}>${t.name}</div>
+                <div style=${{fontSize:12,color:"#64748b",marginTop:2}}>FTE ${t.fte.toFixed(2)} · ${t.activeTerms.join(", ")||"No terms"}</div>
+              </div>
+              <div>
+                <button onClick=${()=>{setEditId(t.id);setNewT({name:t.name,fte:t.fte,activeTerms:t.activeTerms});}} style=${{padding:"5px 12px",borderRadius:6,border:"1.5px solid #bfdbfe",background:"#eff6ff",color:"#1d4ed8",fontWeight:600,fontSize:12,cursor:"pointer"}}>Edit</button>
+                <button onClick=${()=>pT(trainees.filter(x=>x.id!==t.id))} style=${{padding:"5px 12px",borderRadius:6,border:"1.5px solid #fecaca",background:"#fff1f2",color:"#dc2626",fontWeight:600,fontSize:12,cursor:"pointer",marginLeft:6}}>Remove</button>
+              </div>
+            </div>`)}
+          </div>
+          ${html`<${ManualEntry} trainees=${trainees} att=${att} onSave=${pA}/>`}
+        </div>`}
+
+        <!-- YEAR END -->
+        ${view==="yearend" && html`<${YearEnd} trainees=${trainees} onRollover=${ids=>{
+          pT(trainees.filter(t=>ids.includes(t.id)));
+          pA({});
+          setView("admin");
+          setMsg("Year-end rollover complete. Attendance reset.");
+          setTimeout(()=>setMsg(""),3000);
+        }}/>`}
+      </div>
+
+      <!-- PIN MODAL -->
+      ${showPin&&html`<div style=${{position:"fixed",inset:0,background:"rgba(15,23,42,0.6)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000}}>
+        <div style=${{background:"white",borderRadius:20,padding:"36px 28px",width:300,textAlign:"center",boxShadow:"0 20px 60px rgba(0,0,0,0.25)"}}>
+          <div style=${{fontSize:36,marginBottom:12}}>🔐</div>
+          <h3 style=${{fontSize:20,fontWeight:700,color:"#0f172a",margin:"0 0 6px 0"}}>Admin Access</h3>
+          <p style=${{fontSize:13,color:"#64748b",marginBottom:20}}>Enter your 4-digit PIN</p>
+          <div style=${{display:"flex",justifyContent:"center",gap:12,marginBottom:8}}>
+            ${[0,1,2,3].map(i=>html`<div key=${i} style=${{width:14,height:14,borderRadius:"50%",border:"2px solid #cbd5e1",background:pin.length>i?"#1e293b":"white"}}></div>`)}
+          </div>
+          ${pinErr&&html`<div style=${{fontSize:13,color:"#dc2626",marginBottom:12,fontWeight:500}}>Incorrect PIN — try again</div>`}
+          <div style=${{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10,margin:"16px 0"}}>
+            ${[1,2,3,4,5,6,7,8,9,"",0,"⌫"].map((k,i)=>html`<button key=${i}
+              onClick=${()=>k!==""&&tapPin(String(k))}
+              style=${{padding:"16px 0",borderRadius:12,border:"1.5px solid #e2e8f0",background:"#f8fafc",fontSize:20,fontWeight:600,color:"#0f172a",cursor:"pointer",visibility:k===""?"hidden":"visible"}}>
+              ${k}
+            </button>`)}
+          </div>
+          <button onClick=${()=>{setShowPin(false);setPin("");setPinErr(false);}} style=${{marginTop:4,padding:"9px 24px",borderRadius:8,border:"1.5px solid #e2e8f0",background:"white",color:"#64748b",fontSize:14,fontWeight:500,cursor:"pointer"}}>Cancel</button>
         </div>
-      );
-    }
+      </div>`}
+    </div>
+  `;
+}
 
-    // ─── Styles ───────────────────────────────────────────────────────────────────
-    const S = {
-      shell: { fontFamily: "'Inter', system-ui, sans-serif", minHeight: "100vh", background: "#f8fafc" },
-      loadingScreen: { display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100vh" },
-      spinner: { width: 32, height: 32, border: "3px solid #e2e8f0", borderTop: "3px solid #3b82f6", borderRadius: "50%" },
-      header: { background: "#1e293b", color: "white", padding: "16px 24px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 },
-      eyebrow: { fontSize: 11, letterSpacing: "0.1em", textTransform: "uppercase", color: "#94a3b8", marginBottom: 2 },
-      headerTitle: { fontSize: 18, fontWeight: 700 },
-      nav: { display: "flex", gap: 4, flexWrap: "wrap" },
-      navBtn: { padding: "6px 14px", borderRadius: 6, border: "none", cursor: "pointer", fontSize: 13, fontWeight: 500, background: "transparent", color: "#94a3b8" },
-      navBtnActive: { background: "#3b82f6", color: "white" },
-      content: { padding: "24px", maxWidth: 1100, margin: "0 auto" },
-      sectionHeader: { marginBottom: 20 },
-      sectionTitle: { fontSize: 22, fontWeight: 700, color: "#0f172a", margin: 0 },
-      termTabs: { display: "flex", gap: 6, marginTop: 14, flexWrap: "wrap" },
-      termTab: { display: "flex", flexDirection: "column", alignItems: "center", padding: "8px 16px", borderRadius: 8, border: "1.5px solid #e2e8f0", background: "white", cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#475569" },
-      termTabActive: { background: "#1e293b", color: "white", borderColor: "#1e293b" },
-      termTabPast: { opacity: 0.45, background: "#f1f5f9", borderColor: "#e2e8f0", color: "#94a3b8" },
-      termMonths: { fontSize: 11, fontWeight: 400, opacity: 0.75, marginTop: 1 },
-      termTabBadge: { fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", background: "#f1f5f9", color: "#94a3b8", padding: "1px 6px", borderRadius: 4, marginTop: 3 },
-      legend: { display: "flex", gap: 16, marginBottom: 16, flexWrap: "wrap" },
-      legendItem: { display: "flex", alignItems: "center", gap: 6 },
-      tableWrap: { overflowX: "auto", borderRadius: 10, border: "1px solid #e2e8f0", boxShadow: "0 1px 4px rgba(0,0,0,0.05)" },
-      table: { width: "100%", borderCollapse: "collapse", background: "white", fontSize: 14 },
-      th: { padding: "10px 14px", background: "#f1f5f9", color: "#475569", fontWeight: 600, fontSize: 12, textTransform: "uppercase", letterSpacing: "0.05em", textAlign: "center", borderBottom: "1px solid #e2e8f0" },
-      td: { padding: "10px 14px", textAlign: "center", borderBottom: "1px solid #f1f5f9", color: "#1e293b" },
-      tdName: { padding: "10px 14px", fontWeight: 600, color: "#0f172a", borderBottom: "1px solid #f1f5f9" },
-      exemptBadge: { fontSize: 12, color: "#94a3b8", fontStyle: "italic" },
-      infoCard: { marginTop: 20, padding: "14px 18px", background: "#eff6ff", borderRadius: 8, border: "1px solid #bfdbfe", color: "#1e40af", fontSize: 13, lineHeight: 1.7 },
-      trialBanner: { display: "flex", gap: 14, alignItems: "flex-start", background: "#faf5ff", border: "1.5px solid #c4b5fd", borderRadius: 10, padding: "14px 18px", marginBottom: 20 },
-      centeredCard: { display: "flex", justifyContent: "center", paddingTop: 8 },
-      signinCard: { background: "white", borderRadius: 16, padding: 32, boxShadow: "0 4px 24px rgba(0,0,0,0.08)", width: "100%", maxWidth: 440, border: "1px solid #e2e8f0" },
-      sessionBanner: { background: "#f0fdf4", border: "1.5px solid #86efac", borderRadius: 10, padding: "14px 16px", marginBottom: 20 },
-      formGroup: { marginBottom: 16, flex: 1, minWidth: 140 },
-      label: { display: "block", fontSize: 12, fontWeight: 600, color: "#475569", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.05em" },
-      input: { width: "100%", padding: "9px 12px", borderRadius: 7, border: "1.5px solid #e2e8f0", fontSize: 14, color: "#0f172a", outline: "none", boxSizing: "border-box", background: "white" },
-      select: { width: "100%", padding: "9px 12px", borderRadius: 7, border: "1.5px solid #e2e8f0", fontSize: 14, color: "#0f172a", outline: "none", background: "white", boxSizing: "border-box" },
-      hourBtn: { padding: "14px 0", borderRadius: 8, border: "1.5px solid #e2e8f0", background: "white", fontSize: 18, fontWeight: 700, color: "#475569", cursor: "pointer" },
-      hourBtnActive: { background: "#3b82f6", color: "white", borderColor: "#3b82f6" },
-      submitBtn: { width: "100%", padding: "13px 0", borderRadius: 9, background: "#1e293b", color: "white", fontSize: 15, fontWeight: 700, border: "none", cursor: "pointer", marginTop: 8 },
-      adminCard: { background: "white", borderRadius: 12, padding: 24, border: "1px solid #e2e8f0", marginBottom: 20, boxShadow: "0 1px 4px rgba(0,0,0,0.04)" },
-      adminCardTitle: { fontSize: 16, fontWeight: 700, color: "#0f172a", margin: "0 0 18px 0" },
-      adminMsg: { padding: "10px 16px", borderRadius: 8, background: "#d1fae5", color: "#065f46", fontSize: 13, marginBottom: 16, fontWeight: 500 },
-      traineeRow: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 16px", borderRadius: 8, background: "#f8fafc", border: "1px solid #f1f5f9" },
-      traineeName: { fontWeight: 600, color: "#0f172a", fontSize: 14 },
-      traineeMeta: { fontSize: 12, color: "#64748b", marginTop: 2 },
-      termToggle: { padding: "7px 14px", borderRadius: 7, border: "1.5px solid #e2e8f0", background: "white", color: "#64748b", cursor: "pointer", fontSize: 13, fontWeight: 500 },
-      termToggleActive: { background: "#1e293b", color: "white", borderColor: "#1e293b" },
-      primaryBtn: { padding: "9px 20px", borderRadius: 7, border: "none", background: "#3b82f6", color: "white", fontWeight: 600, fontSize: 14, cursor: "pointer" },
-      secondaryBtn: { padding: "9px 20px", borderRadius: 7, border: "1.5px solid #e2e8f0", background: "white", color: "#475569", fontWeight: 600, fontSize: 14, cursor: "pointer" },
-      editBtn: { padding: "5px 12px", borderRadius: 6, border: "1.5px solid #bfdbfe", background: "#eff6ff", color: "#1d4ed8", fontWeight: 600, fontSize: 12, cursor: "pointer" },
-      removeBtn: { padding: "5px 12px", borderRadius: 6, border: "1.5px solid #fecaca", background: "#fff1f2", color: "#dc2626", fontWeight: 600, fontSize: 12, cursor: "pointer" },
-      dangerBtn: { padding: "10px 20px", borderRadius: 7, border: "none", background: "#dc2626", color: "white", fontWeight: 700, fontSize: 14, cursor: "pointer" },
-      pinOverlay: { position: "fixed", inset: 0, background: "rgba(15,23,42,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, backdropFilter: "blur(4px)" },
-      pinModal: { background: "white", borderRadius: 20, padding: "36px 28px", width: 300, textAlign: "center", boxShadow: "0 20px 60px rgba(0,0,0,0.25)" },
-      pinKey: { padding: "16px 0", borderRadius: 12, border: "1.5px solid #e2e8f0", background: "#f8fafc", fontSize: 20, fontWeight: 600, color: "#0f172a", cursor: "pointer" },
-      pinCancel: { marginTop: 4, padding: "9px 24px", borderRadius: 8, border: "1.5px solid #e2e8f0", background: "white", color: "#64748b", fontSize: 14, fontWeight: 500, cursor: "pointer" },
-    };
+function ManualEntry({ trainees, att, onSave }) {
+  const [term, setTerm] = useState("T3");
+  const [date, setDate] = useState(()=>new Date().toISOString().split("T")[0]);
+  const [tid, setTid] = useState("");
+  const [hrs, setHrs] = useState("");
+  const [msg, setMsg] = useState("");
+  function save() {
+    if (!tid||!hrs||!date) return;
+    const key=`${term}-${date}`;
+    onSave({...att,[tid]:{...(att[tid]||{}),[key]:parseInt(hrs)}});
+    setMsg("Entry saved."); setTimeout(()=>setMsg(""),2000);
+  }
+  function clear() {
+    if (!tid||!date) return;
+    const key=`${term}-${date}`; const r={...(att[tid]||{})}; delete r[key];
+    onSave({...att,[tid]:r}); setMsg("Entry cleared."); setTimeout(()=>setMsg(""),2000);
+  }
+  return html`<div style=${card}>
+    <h3 style=${{fontSize:16,fontWeight:700,color:"#0f172a",margin:"0 0 8px 0"}}>Manual Attendance Entry</h3>
+    <p style=${{color:"#64748b",fontSize:13,marginBottom:16}}>Record or correct attendance for any session by date.</p>
+    ${msg&&html`<div style=${{padding:"10px 16px",borderRadius:8,background:"#d1fae5",color:"#065f46",fontSize:13,marginBottom:16}}>${msg}</div>`}
+    <div style=${{display:"flex",gap:16,flexWrap:"wrap",marginBottom:8}}>
+      <div style=${{flex:1,marginBottom:16,minWidth:120}}>
+        <label style=${{display:"block",fontSize:12,fontWeight:600,color:"#475569",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.05em"}}>Term</label>
+        <select style=${sel} value=${term} onChange=${e=>setTerm(e.target.value)}>
+          ${TERMS.map(t=>html`<option key=${t.id} value=${t.id}>${t.label} (${t.months})</option>`)}
+        </select>
+      </div>
+      <div style=${{flex:1,marginBottom:16,minWidth:120}}>
+        <label style=${{display:"block",fontSize:12,fontWeight:600,color:"#475569",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.05em"}}>Session date</label>
+        <input type="date" style=${inp} value=${date} onChange=${e=>setDate(e.target.value)}/>
+      </div>
+      <div style=${{flex:2,marginBottom:16,minWidth:140}}>
+        <label style=${{display:"block",fontSize:12,fontWeight:600,color:"#475569",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.05em"}}>Trainee</label>
+        <select style=${sel} value=${tid} onChange=${e=>setTid(e.target.value)}>
+          <option value="">— Select —</option>
+          ${trainees.map(t=>html`<option key=${t.id} value=${t.id}>${t.name}</option>`)}
+        </select>
+      </div>
+      <div style=${{flex:1,marginBottom:16,minWidth:80}}>
+        <label style=${{display:"block",fontSize:12,fontWeight:600,color:"#475569",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.05em"}}>Hours</label>
+        <select style=${sel} value=${hrs} onChange=${e=>setHrs(e.target.value)}>
+          <option value="">—</option>
+          ${[1,2,3,4].map(h=>html`<option key=${h} value=${h}>${h}</option>`)}
+        </select>
+      </div>
+    </div>
+    <div style=${{display:"flex",gap:8}}>
+      <button onClick=${save} style=${btn()}>Save Entry</button>
+      <button onClick=${clear} style=${{...btn("#64748b")}}>Clear Entry</button>
+    </div>
+  </div>`;
+}
 
-    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
-  </script>
+function YearEnd({ trainees, onRollover }) {
+  const [keep, setKeep] = useState(trainees.map(t=>t.id));
+  const [confirmed, setConfirmed] = useState(false);
+  useEffect(()=>setKeep(trainees.map(t=>t.id)),[trainees]);
+  return html`<div>
+    <h2 style=${{fontSize:22,fontWeight:700,color:"#0f172a",margin:"0 0 8px 0"}}>Year-End Rollover</h2>
+    <p style=${{color:"#64748b",marginBottom:20,fontSize:14}}>Select trainees continuing next year. All attendance data will be reset.</p>
+    <div style=${card}>
+      <h3 style=${{fontSize:16,fontWeight:700,color:"#0f172a",margin:"0 0 18px 0"}}>Select trainees to retain</h3>
+      ${trainees.map(t=>html`<div key=${t.id} style=${{display:"flex",alignItems:"center",gap:12,padding:"12px 16px",borderRadius:8,background:"#f8fafc",border:"1px solid #f1f5f9",marginBottom:8,cursor:"pointer"}}
+        onClick=${()=>setKeep(p=>p.includes(t.id)?p.filter(x=>x!==t.id):[...p,t.id])}>
+        <div style=${{width:20,height:20,borderRadius:4,border:"2px solid #3b82f6",background:keep.includes(t.id)?"#3b82f6":"white",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+          ${keep.includes(t.id)&&html`<span style=${{color:"white",fontSize:13}}>✓</span>`}
+        </div>
+        <div>
+          <div style=${{fontWeight:600,color:"#0f172a",fontSize:14}}>${t.name}</div>
+          <div style=${{fontSize:12,color:"#64748b",marginTop:2}}>FTE ${t.fte.toFixed(2)} · ${t.activeTerms.join(", ")}</div>
+        </div>
+      </div>`)}
+      <div style=${{marginTop:16,padding:"12px 16px",background:"#fef3c7",borderRadius:8,border:"1px solid #fcd34d",marginBottom:16,fontSize:13}}>
+        ⚠️ <strong>This permanently deletes all attendance records</strong> and removes unchecked trainees.
+      </div>
+      ${!confirmed
+        ? html`<button onClick=${()=>setConfirmed(true)} style=${btn("#dc2626")}>Proceed with Year-End Rollover</button>`
+        : html`<div style=${{display:"flex",gap:8}}>
+            <button onClick=${()=>onRollover(keep)} style=${btn("#dc2626")}>✓ Confirm (${keep.length} retained)</button>
+            <button onClick=${()=>setConfirmed(false)} style=${{...btn("#64748b")}}>Cancel</button>
+          </div>`
+      }
+    </div>
+  </div>`;
+}
+
+createRoot(document.getElementById("root")).render(html`<${App}/>`);
+</script>
 </body>
 </html>
